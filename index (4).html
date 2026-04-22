@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cinematic Sakura Night - Three.js</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #05050a; font-family: sans-serif; }
+        #instructions {
+            position: absolute; top: 20px; left: 20px; color: white;
+            pointer-events: none; text-shadow: 0 0 10px rgba(0,0,0,1);
+            letter-spacing: 1px; font-weight: 200;
+        }
+    </style>
+</head>
+<body>
+    <div id="instructions">Night of the Falling Petals | Move mouse to shift wind</div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+        import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+
+        // --- Configuration ---
+        const TREE_COUNT = 12;
+        const PETAL_COUNT = 15000;
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x0a0a1a, 0.015);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(20, 8, 35);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ReinhardToneMapping;
+        document.body.appendChild(renderer.domElement);
+
+        // --- Lights ---
+        const ambientLight = new THREE.AmbientLight(0x404070, 0.5);
+        scene.add(ambientLight);
+
+        const moonLight = new THREE.DirectionalLight(0x8899ff, 1.2);
+        moonLight.position.set(-50, 40, -20);
+        scene.add(moonLight);
+
+        // --- Ground ---
+        const groundGeo = new THREE.PlaneGeometry(200, 200);
+        const groundMat = new THREE.MeshStandardMaterial({ 
+            color: 0x050505, 
+            roughness: 0.8, 
+            metalness: 0.2 
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // --- Procedural Sakura Tree Function ---
+        function createTree(x, z, scale) {
+            const group = new THREE.Group();
+            
+            // Trunk
+            const trunkGeo = new THREE.CylinderGeometry(0.2 * scale, 0.5 * scale, 10 * scale, 8);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x1a0f0a });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 5 * scale;
+            group.add(trunk);
+
+            // Foliage/Blossom Clumps (simplified for performance)
+            const blossomMat = new THREE.MeshStandardMaterial({ 
+                color: 0xffb7c5, 
+                emissive: 0xffb7c5, 
+                emissiveIntensity: 0.2 
+            });
+            
+            for(let i = 0; i < 5; i++) {
+                const clump = new THREE.Mesh(new THREE.SphereGeometry(2 * scale, 8, 8), blossomMat);
+                clump.position.y = (8 + Math.random() * 4) * scale;
+                clump.position.x = (Math.random() - 0.5) * 4 * scale;
+                clump.position.z = (Math.random() - 0.5) * 4 * scale;
+                clump.scale.set(1, 0.6, 1);
+                group.add(clump);
+            }
+
+            group.position.set(x, 0, z);
+            group.rotation.y = Math.random() * Math.PI;
+            return group;
+        }
+
+        for (let i = 0; i < TREE_COUNT; i++) {
+            const x = (Math.random() - 0.5) * 60;
+            const z = (Math.random() - 0.5) * 60;
+            scene.add(createTree(x, z, 0.8 + Math.random() * 0.5));
+        }
+
+        // --- Petal Particle System (GPU Optimized) ---
+        const petalGeo = new THREE.BufferGeometry();
+        const positions = new Float32Array(PETAL_COUNT * 3);
+        const velocities = new Float32Array(PETAL_COUNT * 3);
+        const phases = new Float32Array(PETAL_COUNT);
+
+        for (let i = 0; i < PETAL_COUNT; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 1] = Math.random() * 40;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+
+            velocities[i * 3] = (Math.random() - 0.5) * 0.05;
+            velocities[i * 3 + 1] = 0.02 + Math.random() * 0.05; // Fall speed
+            velocities[i * 3 + 2] = (Math.random() - 0.5) * 0.05;
+            phases[i] = Math.random() * Math.PI * 2;
+        }
+
+        petalGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        petalGeo.setAttribute('phase', new THREE.BufferAttribute(phases, 1));
+
+        const petalMat = new THREE.PointsMaterial({
+            color: 0xffb7c5,
+            size: 0.15,
+            transparent: true,
+            opacity: 0.8,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const petals = new THREE.Points(petalGeo, petalMat);
+        scene.add(petals);
+
+        // --- Post-Processing ---
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.1;
+        bloomPass.strength = 0.8;
+        composer.addPass(bloomPass);
+
+        const bokehPass = new BokehPass(scene, camera, {
+            focus: 20.0,
+            aperture: 0.0001,
+            maxblur: 0.005,
+            width: window.innerWidth,
+            height: window.innerHeight
+        });
+        composer.addPass(bokehPass);
+
+        // --- Interaction & Animation ---
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 0.5;
+
+        let mouseX = 0;
+        window.addEventListener('mousemove', (e) => {
+            mouseX = (e.clientX / window.innerWidth) - 0.5;
+        });
+
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            const elapsed = clock.getElapsedTime();
+
+            // Update Petals
+            const posAttr = petalGeo.attributes.position;
+            const phaseAttr = petalGeo.attributes.phase;
+
+            for (let i = 0; i < PETAL_COUNT; i++) {
+                let x = posAttr.getX(i);
+                let y = posAttr.getY(i);
+                let z = posAttr.getZ(i);
+                let p = phaseAttr.getX(i);
+
+                y -= velocities[i * 3 + 1];
+                x += Math.sin(elapsed + p) * 0.02 + (mouseX * 0.1);
+                z += Math.cos(elapsed + p) * 0.02;
+
+                if (y < 0) {
+                    y = 40;
+                    x = (Math.random() - 0.5) * 100;
+                    z = (Math.random() - 0.5) * 100;
+                }
+
+                posAttr.setXYZ(i, x, y, z);
+            }
+            posAttr.needsUpdate = true;
+
+            controls.update();
+            composer.render();
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
